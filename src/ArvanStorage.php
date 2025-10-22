@@ -3,32 +3,51 @@
 namespace Omidrezasalari\ArvanStorage;
 
 use Aws\S3\S3Client;
+use Aws\S3\Exception\S3Exception;
 
 class ArvanStorage
 {
-    private $awsKey, $awsSecretKey, $endPoint, $client;
+    /** @var S3Client */
+    private $client;
 
-    public function __construct()
+    public function __construct(?S3Client $client = null)
     {
-        $this->awsKey = config('arvan_config.aws_key');
-        $this->awsSecretKey = config('arvan_config.aws_secret_key');
-        $this->endPoint = config('arvan_config.end_point');
+        if ($client instanceof S3Client) {
+            $this->setClient($client);
+            return;
+        }
+
+        // Lazily create client with configuration fallbacks
         $this->clientIsExist();
     }
 
-    private function awsKey()
+    /**
+     * Resolve configuration values with sensible fallbacks.
+     */
+    private function getResolvedConfig(): array
     {
-        return $this->awsKey;
-    }
+        $endpoint = config('arvan_config.endpoint')
+            ?? config('arvan_config.end_point')
+            ?? env('AWS_ENDPOINT');
 
-    private function awsSecretkey()
-    {
-        return $this->awsSecretKey;
-    }
+        $key = config('arvan_config.aws_access_key_id')
+            ?? config('arvan_config.aws_key')
+            ?? env('AWS_ACCESS_KEY_ID');
 
-    private function endpoint()
-    {
-        return $this->endPoint;
+        $secret = config('arvan_config.aws_secret_access_key')
+            ?? config('arvan_config.aws_secret_key')
+            ?? env('AWS_SECRET_ACCESS_KEY');
+
+        $region = config('arvan_config.region', env('AWS_DEFAULT_REGION', 'us-east-1'));
+        $usePathStyle = (bool) config('arvan_config.use_path_style_endpoint', env('AWS_USE_PATH_STYLE_ENDPOINT', true));
+
+        return [
+            'endpoint' => $endpoint,
+            'key' => $key,
+            'secret' => $secret,
+            'region' => $region,
+            'use_path_style' => $usePathStyle,
+        ];
     }
 
     /**
@@ -37,7 +56,7 @@ class ArvanStorage
      *
      * @return void
      */
-    private function setClient(S3Client $client)
+    private function setClient(S3Client $client): void
     {
         $this->client = $client;
     }
@@ -47,7 +66,7 @@ class ArvanStorage
      *
      * @return S3Client
      */
-    private function getClient()
+    private function getClient(): S3Client
     {
         return $this->client;
     }
@@ -55,48 +74,40 @@ class ArvanStorage
     /**
      * make Aws connection
      */
-    private function connection()
+    private function connection(): void
     {
+        $cfg = $this->getResolvedConfig();
 
-        $client = new S3Client([
-
-            'region' => '',
-
+        $this->setClient(new S3Client([
+            'region' => $cfg['region'],
             'version' => '2006-03-01',
-
-            'endpoint' => env("AWS_ENDPOINT"),
-
+            'endpoint' => $cfg['endpoint'],
             'credentials' => [
-
-                'key' => env('AWS_ACCESS_KEY_ID'),
-
-                'secret' => env('AWS_SECRET_ACCESS_KEY')
-
-            ], 'use_path_style_endpoint' => true
-
-        ]);
-
-        $this->setClient($client);
+                'key' => $cfg['key'],
+                'secret' => $cfg['secret'],
+            ],
+            'use_path_style_endpoint' => $cfg['use_path_style'],
+        ]));
     }
 
 
     /**
      * Check client is exist.
      */
-    private function clientIsExist()
+    private function clientIsExist(): void
     {
-        return $this->getClient() ?? $this->connection();
+        if (! $this->client) {
+            $this->connection();
+        }
     }
 
     /**
      * View your own buckets.
      */
-    public function listOwnBuckets()
+    public function listOwnBuckets(): array
     {
         $listResponse = $this->getClient()->listBuckets();
-        $buckets = $listResponse['Buckets'];
-
-        return $buckets;
+        return $listResponse['Buckets'] ?? [];
     }
 
     /**
@@ -104,17 +115,14 @@ class ArvanStorage
      *
      * @param string $bucketName
      */
-    public function createBucket(string $bucketName, $option = "public-read")
+    public function createBucket(string $bucketName, string $acl = 'public-read'): array
     {
         $result = $this->getClient()->createBucket([
-            'ACL' => $option,
+            'ACL' => $acl,
             'Bucket' => $bucketName,
         ]);
 
-        return 'The bucket\'s location is: ' .
-            $result['Location'] . '. ' .
-            'The bucket\'s effective URI is: ' .
-            $result['@metadata']['effectiveUri'];
+        return method_exists($result, 'toArray') ? $result->toArray() : (array) $result;
     }
 
     /**
@@ -122,11 +130,12 @@ class ArvanStorage
      *
      * @param $bucketName
      */
-    public function bucketContentList($bucketName)
+    public function bucketContentList(string $bucketName): array
     {
-        $objectsListResponse = $this->getClient()->listObjects(['Bucket' => $bucketName]);
-        $objects = $objectsListResponse['Contents'] ?? [];
-        return $objects;
+        $objectsListResponse = $this->getClient()->listObjects([
+            'Bucket' => $bucketName,
+        ]);
+        return $objectsListResponse['Contents'] ?? [];
     }
 
     /**
@@ -134,7 +143,7 @@ class ArvanStorage
      *
      * @param $bucketName
      */
-    public function deleteBucket($bucketName)
+    public function deleteBucket(string $bucketName)
     {
         return $this->getClient()->deleteBucket(['Bucket' => $bucketName]);
     }
@@ -146,10 +155,10 @@ class ArvanStorage
      *
      * @return \Aws\Result
      */
-    public function getBucketAcl($bucketName)
+    public function getBucketAcl(string $bucketName)
     {
-        return $resp = $this->getClient()->getBucketAcl([
-            'Bucket' => $bucketName
+        return $this->getClient()->getBucketAcl([
+            'Bucket' => $bucketName,
         ]);
     }
 
@@ -159,10 +168,10 @@ class ArvanStorage
      * @param string $bucketName
      * @param string $acl
      */
-    public function putBucketAcl($bucketName, $acl = 'public-read')
+    public function putBucketAcl(string $bucketName, string $acl = 'public-read'): void
     {
-        $resp = $this->getClient()->putBucketAcl([
-            'ACL' => 'public-read',
+        $this->getClient()->putBucketAcl([
+            'ACL' => $acl,
             'Bucket' => $bucketName,
         ]);
     }
@@ -174,58 +183,68 @@ class ArvanStorage
      * @param $fileName
      * @param $content
      */
-    public function createObject($bucketName, $fileName, $content)
+    public function createObject(string $bucketName, string $fileName, $content, string $acl = 'public-read'): void
     {
         $this->getClient()->putObject([
             'Bucket' => $bucketName,
             'Key' => $fileName,
-            'Body' => $content
+            'Body' => $content,
+            'ACL' => $acl,
         ]);
     }
 
-    public function putObject($prefix = null, $file, $backetName, $acl = "public-read")
+    /**
+     * Upload a file using an auto-generated key prefix.
+     * Accepts either an absolute file path or an instance of Symfony UploadedFile.
+     */
+    public function putObject(?string $prefix, $file, string $bucketName, string $acl = 'public-read')
     {
         try {
-            $prefix = $prefix ?? time();
-            $fileName = $prefix . "-" . $file->getClientOriginalName();
-            //            $objects = $this->bucketContentList($backetName);
-            //
-            //            if (in_array($fileName, $objects)) {
-            //                return $fileName;
-            //            }
+            $prefix = $prefix ?? (string) time();
+            $originalName = method_exists($file, 'getClientOriginalName') ? $file->getClientOriginalName() : basename((string) $file);
+            $key = $prefix . '-' . $originalName;
+
+            $source = method_exists($file, 'getRealPath') ? $file->getRealPath() : (string) $file;
+
             $this->getClient()->putObject([
-                'Bucket' => $backetName,
-                'Key' => $fileName,
-                'SourceFile' => $file,
-                'ACL' => $acl
+                'Bucket' => $bucketName,
+                'Key' => $key,
+                'SourceFile' => $source,
+                'ACL' => $acl,
             ]);
+
+            return $key;
+        } catch (S3Exception $e) {
+            return $e->getMessage() . "\n";
+        }
+    }
+
+    /**
+     * Upload a file with an explicit key.
+     * Accepts either an absolute file path or an instance of Symfony UploadedFile.
+     */
+    public function uploadObject(string $fileName, $file, string $bucketName, string $acl = 'public-read')
+    {
+        try {
+            $source = method_exists($file, 'getRealPath') ? $file->getRealPath() : (string) $file;
+
+            $this->getClient()->putObject([
+                'Bucket' => $bucketName,
+                'Key' => $fileName,
+                'SourceFile' => $source,
+                'ACL' => $acl,
+            ]);
+
             return $fileName;
         } catch (S3Exception $e) {
             return $e->getMessage() . "\n";
         }
     }
 
-    public function uploadObject($fileName, $file, $backetName, $acl = "public-read")
+    public function getObjectUrl(string $bucket, string $fileName, $ttl = null): string
     {
-        try {
-            $this->getClient()->putObject([
-                'Bucket' => $backetName,
-                'Key' => $fileName,
-                'SourceFile' => $file,
-                'ACL' => $acl
-            ]);
-
-            return $fileName;
-        } catch (S3Exception $e) {
-            return $e->getMessage() . "\n";
-        }
-    }
-
-    public function getObjectUrl($bucket, $fileName, $ttl)
-    {
-        // Get a pre-signed URL for an Amazon S3 object
-        $signedUrl = $this->getClient()
-            ->getObjectUrl($bucket, $fileName, $ttl);
+        // For SDK v3: getObjectUrl optionally accepts expiration
+        return $this->getClient()->getObjectUrl($bucket, $fileName, $ttl);
     }
 
     /**
@@ -235,7 +254,7 @@ class ArvanStorage
      * @param $fileName
      * @param $acl
      */
-    public function changeObjectAcl($bucketName, $fileName, $acl)
+    public function changeObjectAcl(string $bucketName, string $fileName, string $acl): void
     {
         $this->getClient()->putObjectAcl([
             'Bucket' => $bucketName,
@@ -250,7 +269,7 @@ class ArvanStorage
      * @param $bucketName
      * @param $fileName
      */
-    public function deleteObject($bucketName, $fileName)
+    public function deleteObject(string $bucketName, string $fileName): void
     {
         $this->getClient()
             ->deleteObject(['Bucket' => $bucketName, 'Key' => $fileName]);
@@ -262,11 +281,20 @@ class ArvanStorage
      * @param $bucketName
      * @param $fileName
      */
-    public function downloadObject($bucketName, $fileName)
+    public function downloadObject(string $bucketName, string $fileName, ?string $destinationPath = null)
     {
-        $object = $this->getClient()
-            ->getObject(['Bucket' => $bucketName, 'Key' => $fileName]);
-        file_put_contents('/home/larry/documents/poetry.pdf', $object['Body']->getContents());
+        $object = $this->getClient()->getObject([
+            'Bucket' => $bucketName,
+            'Key' => $fileName,
+        ]);
+
+        $contents = (string) $object['Body'];
+
+        if ($destinationPath !== null) {
+            file_put_contents($destinationPath, $contents);
+        }
+
+        return $contents;
     }
 
     /**
@@ -275,16 +303,15 @@ class ArvanStorage
      * @param $bucketName
      * @param $fileName
      */
-    public function createDownloadUrl($bucketName, $fileName)
+    public function createDownloadUrl(string $bucketName, string $fileName, string $expiresIn = '+1 hour'): string
     {
-        $hello_url = $this->getClient()
-            ->getObjectUrl($bucketName, $fileName);
-        //        echo $hello_url . "\n";
+        $command = $this->getClient()->getCommand('GetObject', [
+            'Bucket' => $bucketName,
+            'Key' => $fileName,
+        ]);
 
-        $secret_plans_cmd = $this->getClient()
-            ->getCommand('GetObject', ['Bucket' => $bucketName, 'Key' => $fileName]);
-        $request = $this->getClient()
-            ->createPresignedRequest($secret_plans_cmd, '+1 hour');
-        //        echo $request->getUri() . "\n";
+        $request = $this->getClient()->createPresignedRequest($command, $expiresIn);
+
+        return (string) $request->getUri();
     }
 }

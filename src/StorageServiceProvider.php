@@ -8,9 +8,14 @@ class StorageServiceProvider extends ServiceProvider
 {
     public function register()
     {
-        $this->mergeConfigFrom(__DIR__ . "/config/arvan_config.php", "arvan_config");
+        $this->mergeConfigFrom(__DIR__ . '/config/arvan_config.php', 'arvan_config');
 
-        $this->app->singleton(ArvanCloudFacade::class, config('arvan_config.bindClass'));
+        // Bind the main service to both the class name and a string accessor for the facade
+        $this->app->singleton(ArvanStorage::class, function ($app) {
+            return new ArvanStorage();
+        });
+
+        $this->app->alias(ArvanStorage::class, 'arvan-storage');
 
     }
 
